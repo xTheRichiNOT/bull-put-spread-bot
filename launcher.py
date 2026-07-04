@@ -92,6 +92,17 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.4": [
+        "🐛  Trades-Tab: Absturz bei Flex-Reconcile-Trades behoben (entry/exit_per_share war null)",
+        "✅  Zeigt „–“ statt Crash wenn Einzelbein-Preise unbekannt sind (nur Netto-P&L von IB Flex)",
+    ],
+    "4.2.3": [
+        "🐛  Spread-Bewertung nutzt jetzt Bid/Ask-Mitte statt Short-Ask minus Long-Bid",
+        "🐛  Worst-Case-Bewertung meldete P&L bei weiten Quotes fälschlich stark negativ — Breakeven zündete nie",
+        "✅  Breakeven-Check rekonstruiert Spread-Wert aus IB-Portfolio-P&L wenn keine Live-Quote verfügbar ist",
+        "✨  Diagnose-Log bei fehlgeschlagener Contract-Qualifizierung (welches Bein, Expiry-Check)",
+        "✨  Log-Suche im Dashboard: Live-Filter, Treffer-Zähler, ✕/Escape zum Zurücksetzen",
+    ],
     "4.2.2": [
         "🐛  ComboLeg-Regression behoben: alle 4 Bags zurück auf BUY short / SELL long (Fable-5-Fix)",
         "🐛  Haupt-Entry, Post-Fill-OCA und Close-Pfad standen auf falscher SELL/BUY-Orientierung",
@@ -1958,8 +1969,10 @@ class BotLauncher(ctk.CTk):
         trades = self._filter_trades_by_period(all_trades)
 
         # Stats aktualisieren
-        total_pnl = sum(t.get("pnl", 0) for t in trades)
-        wins = sum(1 for t in trades if t.get("pnl", 0) > 0)
+        # (t.get(key, default) greift nur wenn der Key fehlt — "entry_unknown"-Trades
+        # aus bot.py speichern 'pnl' explizit als None, daher zusätzlich "or 0")
+        total_pnl = sum(t.get("pnl", 0) or 0 for t in trades)
+        wins = sum(1 for t in trades if (t.get("pnl", 0) or 0) > 0)
         win_rate = (wins / len(trades) * 100) if trades else 0
         avg_pnl = (total_pnl / len(trades)) if trades else 0
         pnl_col = "#4ade80" if total_pnl >= 0 else "#ef4444"
@@ -2018,7 +2031,7 @@ class BotLauncher(ctk.CTk):
                          anchor="w").pack(side="left", padx=3, pady=5)
 
         for t in reversed(trades):
-            pnl = t.get("pnl", 0)
+            pnl = t.get("pnl", 0) or 0
             row_col = "#0d2b1a" if pnl > 0 else ("#2b0d0d" if pnl < 0 else C["surface2"])
             row = ctk.CTkFrame(self._history_scroll, fg_color=row_col, corner_radius=5)
             row.pack(fill="x", padx=4, pady=2)
@@ -2029,16 +2042,18 @@ class BotLauncher(ctk.CTk):
             _ttyp = "Bull Put" if _tss > _tls else ("Bear Put" if _tls > _tss else "Put Spread")
             lbl(row, _ttyp, 75, "#a78bfa")
             lbl(row, t.get("expiry", "–"), 90)
-            lbl(row, f"${t.get('short_strike', 0):.0f}", 65)
-            lbl(row, f"${t.get('long_strike', 0):.0f}", 65)
-            lbl(row, f"${t.get('entry_per_share', 0):.2f}", 70, "#4ade80")
-            lbl(row, f"${t.get('exit_per_share', 0):.2f}", 70, "#f87171")
+            lbl(row, f"${_tss:.0f}", 65)
+            lbl(row, f"${_tls:.0f}", 65)
+            _ep = t.get('entry_per_share')
+            _xp = t.get('exit_per_share')
+            lbl(row, f"${_ep:.2f}" if _ep is not None else "–", 70, "#4ade80")
+            lbl(row, f"${_xp:.2f}" if _xp is not None else "–", 70, "#f87171")
             pnl_str = f"{'+'if pnl>=0 else ''}${pnl:,.0f}"
             lbl(row, pnl_str, 75, "#4ade80" if pnl >= 0 else "#ef4444")
             status       = t.get("status", "–")
             close_reason = t.get("close_reason", "")
-            entry_h      = t.get("entry_per_share", 0)
-            pnl_h        = t.get("pnl", 0)
+            entry_h      = t.get("entry_per_share") or 0
+            pnl_h        = t.get("pnl", 0) or 0
             pnl_pct_h    = round(pnl_h / (entry_h * 100) * 100) if entry_h > 0 else 0
             pct_sign     = "+" if pnl_pct_h >= 0 else ""
             if status == "expired_otm":
