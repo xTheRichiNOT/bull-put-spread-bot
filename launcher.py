@@ -1393,6 +1393,34 @@ class BotLauncher(ctk.CTk):
                      text_color=C["muted"])
         self._log_count_lbl.pack(side="right")
 
+        # ── Log-Suche ─────────────────────────────────────────────────────────
+        log_search_bar = ctk.CTkFrame(parent, fg_color=C["surface2"], corner_radius=8)
+        log_search_bar.pack(fill="x", padx=12, pady=(0, 4))
+
+        self._log_search_var = ctk.StringVar()
+        self._log_search_entry = ctk.CTkEntry(
+            log_search_bar, textvariable=self._log_search_var,
+            placeholder_text="Log durchsuchen ...",
+            font=ctk.CTkFont(size=12),
+            fg_color=C["bg"], border_color=C["border"],
+            text_color=C["text"], height=30)
+        self._log_search_entry.pack(side="left", fill="x", expand=True, padx=(8, 6), pady=6)
+
+        self._log_search_count_lbl = ctk.CTkLabel(
+            log_search_bar, text="",
+            font=ctk.CTkFont(family="Courier", size=10),
+            text_color=C["muted"])
+        self._log_search_count_lbl.pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            log_search_bar, text="✕", width=28, height=28,
+            fg_color="transparent", hover_color=C["border"],
+            text_color=C["muted"], corner_radius=6,
+            command=self._clear_log_search).pack(side="left", padx=(0, 6))
+
+        self._log_search_var.trace_add("write", lambda *_: self._apply_log_filter())
+        self._log_search_entry.bind("<Escape>", lambda e: self._clear_log_search())
+
         self._log = ctk.CTkTextbox(
             parent,
             font=ctk.CTkFont(family="Courier", size=12),
@@ -1413,7 +1441,10 @@ class BotLauncher(ctk.CTk):
         tb.tag_configure("blue",   foreground="#60a5fa")
         tb.tag_configure("dim",    foreground="#2d4a6b")
         tb.tag_configure("white",  foreground="#e2e8f0")
+        tb.tag_configure("hidden", elide=True)  # ausgeblendete Zeilen bei aktiver Log-Suche
         self._log_lines  = 0
+        self._log_search_query = ""
+        self._log_search_hits  = 0
         self._auto_scroll = True  # An bis User manuell nach oben scrollt
 
         def _check_at_bottom():
@@ -2766,6 +2797,7 @@ class BotLauncher(ctk.CTk):
     def _log_append(self, text: str):
         self._log.configure(state="normal")
         tb = self._log._textbox
+        start_idx = tb.index("end-1c")
         tag = None
         for keywords, t in self._LOG_TAGS:
             if any(kw in text for kw in keywords):
@@ -2775,7 +2807,17 @@ class BotLauncher(ctk.CTk):
             tb.insert("end", text, tag)
         else:
             tb.insert("end", text)
-        if self._auto_scroll:
+
+        # Log-Suche: neue Zeile gegen aktiven Filter prüfen (Puffer bleibt vollständig)
+        q = self._log_search_query
+        matches = (not q) or (q in text.lower())
+        if q and not matches:
+            tb.tag_add("hidden", start_idx, tb.index("end-1c"))
+        elif q and matches:
+            self._log_search_hits += 1
+            self._log_search_count_lbl.configure(text=f"{self._log_search_hits} Treffer")
+
+        if self._auto_scroll and matches:
             tb.see("end")
         self._log.configure(state="disabled")
         self._log_lines += text.count("\n")
@@ -2787,7 +2829,37 @@ class BotLauncher(ctk.CTk):
         self._log.delete("1.0", "end")
         self._log.configure(state="disabled")
         self._log_lines = 0
+        self._log_search_hits = 0
         self._log_count_lbl.configure(text="")
+        if self._log_search_query:
+            self._log_search_count_lbl.configure(text="0 Treffer")
+
+    def _apply_log_filter(self):
+        """Filtert die komplette Log-Anzeige neu (wird beim Tippen aufgerufen)."""
+        tb = self._log._textbox
+        q = self._log_search_var.get().strip().lower()
+        self._log_search_query = q
+        self._log.configure(state="normal")
+        tb.tag_remove("hidden", "1.0", "end")
+        hits = 0
+        if q:
+            last_line = int(tb.index("end-1c").split(".")[0])
+            for i in range(1, last_line + 1):
+                line_text = tb.get(f"{i}.0", f"{i}.end").lower()
+                if q in line_text:
+                    hits += 1
+                else:
+                    tb.tag_add("hidden", f"{i}.0", f"{i + 1}.0")
+        self._log.configure(state="disabled")
+        self._log_search_hits = hits
+        self._log_search_count_lbl.configure(text=f"{hits} Treffer" if q else "")
+        if not q:
+            tb.see("end")
+
+    def _clear_log_search(self):
+        self._log_search_var.set("")
+        self._apply_log_filter()
+        self._log._textbox.see("end")
 
     def _restart_app(self):
         """Startet die App neu — lädt dabei ggf. die neue launcher.py."""

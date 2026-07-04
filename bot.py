@@ -2373,6 +2373,7 @@ async def get_spread_value(symbol, expiry_yf, short_strike, long_strike, ib=None
                 s_bid = t_s.bid if (t_s.bid and t_s.bid > 0) else None
                 s_ask = t_s.ask if (t_s.ask and t_s.ask > 0) else None
                 l_bid = t_l.bid if (t_l.bid and t_l.bid > 0) else None
+                l_ask = t_l.ask if (t_l.ask and t_l.ask > 0) else None
             try: ib.cancelMktData(t_s)
             except Exception: pass
             try: ib.cancelMktData(t_l)
@@ -2381,10 +2382,14 @@ async def get_spread_value(symbol, expiry_yf, short_strike, long_strike, ib=None
             # Kein Bid = illiquide/wertlos — Ask ist dann oft ein veralteter
             # Stale-Order der den echten Marktwert massiv überschätzt.
             if s_bid is not None:
-                ask = s_ask if s_ask else s_bid + 0.01
-                bid = l_bid if l_bid else 0.0
+                # MID-Bewertung statt Worst-Case (Short-Ask − Long-Bid). Der Worst-Case
+                # explodiert bei weiten Quotes (v.a. direkt nach Open): meldete z.B.
+                # $2.40 statt ~$0.72 → P&L fälschlich tief negativ, Breakeven zündete
+                # nie. Mid-Mid entspricht der IB-Portfolio-Bewertung (unrealizedPNL).
+                s_mid = (s_bid + s_ask) / 2 if s_ask else s_bid
+                l_mid = (l_bid + l_ask) / 2 if (l_bid and l_ask) else (l_bid or l_ask or 0.0)
                 spread_width = short_strike - long_strike
-                return min(max(0.0, ask - bid), spread_width)
+                return min(max(0.0, round(s_mid - l_mid, 2)), spread_width)
             # Kein Bid auf Short-Leg → IB-Daten unzuverlässig → yfinance
         except Exception:
             pass
@@ -2392,14 +2397,20 @@ async def get_spread_value(symbol, expiry_yf, short_strike, long_strike, ib=None
     def _fetch():
         import yfinance as yf
         puts = yf.Ticker(symbol).option_chain(expiry_yf).puts
-        short_ask = puts[puts['strike'] == short_strike]['ask'].values
-        long_bid  = puts[puts['strike'] == long_strike]['bid'].values
-        if not len(short_ask) or not len(long_bid):
+        s_row = puts[puts['strike'] == short_strike]
+        l_row = puts[puts['strike'] == long_strike]
+        if s_row.empty or l_row.empty:
             return None
-        s_ask_val = float(short_ask[0])
-        if s_ask_val <= 0:
+        s_bid = float(s_row['bid'].values[0] or 0)
+        s_ask = float(s_row['ask'].values[0] or 0)
+        l_bid = float(l_row['bid'].values[0] or 0)
+        l_ask = float(l_row['ask'].values[0] or 0)
+        if s_bid <= 0 and s_ask <= 0:
             return None   # kein valider Marktpreis (Markt geschlossen / yfinance-Cache)
-        return max(0.0, s_ask_val - float(long_bid[0]))
+        # Mid-Bewertung wie im IB-Pfad (Worst-Case überschätzt bei weiten Quotes massiv)
+        s_mid = (s_bid + s_ask) / 2 if (s_bid > 0 and s_ask > 0) else max(s_bid, s_ask)
+        l_mid = (l_bid + l_ask) / 2 if (l_bid > 0 and l_ask > 0) else max(l_bid, l_ask)
+        return max(0.0, round(s_mid - l_mid, 2))
     try:
         return await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=20)
     except (asyncio.TimeoutError, Exception):
@@ -2819,12 +2830,23 @@ async def monitor_exits(ib=None):
         )
         if current is None:
             if _pnl_display is not None:
-                info['unrealized_pnl'] = round(_pnl_display, 2)
-                _save_state()
-                log(f"  📊 [{symbol}] Kein Live-Preis — IB-P&L aus Portfolio: ${_pnl_display:+.0f}")
+                # Fallback: Spread-Wert aus IB-Portfolio-P&L rekonstruieren, damit
+                # Breakeven-Check und P&L-% auch ohne Live-Options-Quote weiterlaufen.
+                # (min. 0.02, damit der Stale-Daten-Check darunter nicht fälschlich greift)
+                _n_fb     = max(1, info.get('n_contracts', 1))
+                _entry_fb = info.get('entry_per_share', 0) or 0
+                if _entry_fb > 0:
+                    current = max(0.02, round(_entry_fb - _pnl_display / (100 * _n_fb), 2))
+                    log(f"  📊 [{symbol}] Kein Live-Preis — nutze IB-P&L (${_pnl_display:+.0f}) "
+                        f"→ Spread-Wert ~${current:.2f}")
+                else:
+                    info['unrealized_pnl'] = round(_pnl_display, 2)
+                    _save_state()
+                    log(f"  📊 [{symbol}] Kein Live-Preis — IB-P&L aus Portfolio: ${_pnl_display:+.0f}")
+                    continue
             else:
                 log(f"  ⚠️  [{symbol}] Kein Marktpreis verfügbar — überspringe")
-            continue
+                continue
         current = max(0.0, current)
 
         n_contracts = max(1, info.get('n_contracts', 1))
@@ -2973,7 +2995,30 @@ async def place_order(ib, sig):
 
             await ib.qualifyContractsAsync(short_contract, long_contract)
             if not (short_contract.conId > 0 and long_contract.conId > 0):
-                log(f"  ❌ [{sym}] Qualifizierung fehlgeschlagen — Order abgebrochen")
+                # ── Diagnose: WELCHES Bein scheitert — und existiert das Expiry? ──
+                _legs_dbg = []
+                if short_contract.conId <= 0:
+                    _legs_dbg.append(f"Short {sig['short_strike']}P")
+                if long_contract.conId <= 0:
+                    _legs_dbg.append(f"Long {sig['long_strike']}P")
+                log(f"  ❌ [{sym}] Qualifizierung fehlgeschlagen: {' + '.join(_legs_dbg)} "
+                    f"@ Expiry {sig['expiry_ib']} nicht auflösbar (conId=0) — Order abgebrochen")
+                try:
+                    _stk = Stock(sym, 'SMART', 'USD')
+                    await ib.qualifyContractsAsync(_stk)
+                    _params = await ib.reqSecDefOptParamsAsync(sym, '', 'STK', _stk.conId)
+                    _expiries = sorted({e for p in _params for e in p.expirations})
+                    if sig['expiry_ib'] not in _expiries:
+                        _sig_dt = datetime.strptime(sig['expiry_ib'], '%Y%m%d')
+                        _near = [e for e in _expiries
+                                 if abs((datetime.strptime(e, '%Y%m%d') - _sig_dt).days) <= 7]
+                        log(f"     ↳ Expiry {sig['expiry_ib']} existiert bei IB NICHT — "
+                            f"handelbare Termine in ±7 Tagen: {', '.join(_near) if _near else 'keine'}")
+                    else:
+                        log(f"     ↳ Expiry {sig['expiry_ib']} existiert — Strike(s) dort nicht "
+                            f"gelistet oder transienter IB-Fehler (nächster Zyklus probiert erneut)")
+                except Exception as _qe:
+                    log(f"     ↳ Expiry-Check nicht möglich: {_qe}")
                 return
 
             # Kauf-Konvention (BEWÄHRT — Fable-5-Fix): Legs als BUY short / SELL long.
