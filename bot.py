@@ -2935,15 +2935,26 @@ async def monitor_exits(ib=None):
                 else:
                     info['at_breakeven'] = True
                     be_close = round(entry * 1.02, 2)  # entry + 2% Puffer für Slippage
+                    info['sl_price'] = be_close        # Software-SL & Neustarts nutzen ab jetzt BE-Level
                     sl_order_id = info.get('sl_order_id', 0)
                     sl_modified = False
 
-                    # Primär: bestehende SL-Order auf Breakeven modifizieren (kein Cancel nötig)
+                    # Primär: bestehende SL-Order auf Breakeven modifizieren (kein Cancel nötig).
+                    # ACHTUNG: IB erlaubt Modify NUR aus derselben clientId-Session, die die
+                    # Order platziert hat — aus fremder Session kommt Error 103 'Duplicate
+                    # order id'. Fremde Session erkennen → stattdessen Cancel+Neu.
+                    _own_cid = getattr(getattr(ib, 'client', None), 'clientId', None) if ib is not None else None
                     if sl_order_id and ib is not None:
                         await ib.reqAllOpenOrdersAsync()
                         await asyncio.sleep(0.5)
                         for t in ib.openTrades():
                             if t.order.orderId == sl_order_id:
+                                _oc = getattr(t.order, 'clientId', None)
+                                if _oc is not None and _own_cid is not None and _oc != _own_cid:
+                                    log(f"  ↪️  [{symbol}] SL #{sl_order_id} stammt aus Session "
+                                        f"clientId={_oc} (aktuell {_own_cid}) — Modify unmöglich "
+                                        f"→ ersetze per Cancel+Neu")
+                                    break
                                 if (t.order.orderType or '').startswith('STP'):
                                     t.order.auxPrice = be_close   # Stop-Trigger verschieben
                                 else:
@@ -2957,14 +2968,23 @@ async def monitor_exits(ib=None):
                                     f"(Modify #{sl_order_id}, {t.order.orderType}) | P&L: +${pnl_dollar:.0f}")
                                 break
 
-                    if not sl_modified:
-                        # SL bereits weg → neue Closing-Bag-Order würde Error 201 riskieren
-                        # (TP-Leg BUY long_put ↔ neues SELL long_put = gegenläufig auf selben Contract)
-                        # Sicher: TP und SL stornieren, Position läuft bis Verfall oder 21-DTE-Exit
+                    if not sl_modified and ib is not None:
+                        # Cancel+Neu: altes TP/SL-Paar stornieren (funktioniert sessionübergreifend)
+                        # und frisches OCA-Paar in DIESER Session platzieren — TP unverändert,
+                        # SL auf Breakeven. _place_paper_oca liest tp_price/sl_price aus info.
                         _cancel_order_by_id(ib, info.get('tp_order_id', 0), symbol, 'TP')
                         _cancel_order_by_id(ib, info.get('sl_order_id', 0), symbol, 'SL')
-                        log(f"  🔒 [{symbol}] Breakeven: TP/SL storniert — "
-                            f"keine neue Order (läuft bis Verfall/DTE-Exit) | P&L: +${pnl_dollar:.0f}")
+                        info['tp_order_id'] = 0
+                        info['sl_order_id'] = 0
+                        await asyncio.sleep(1.0)   # IB Zeit geben, die Cancels zu verarbeiten
+                        await _place_paper_oca(ib, symbol)
+                        if info.get('sl_order_id', 0):
+                            log(f"  🔒 [{symbol}] Breakeven-SL @ ${be_close:.2f} als neues OCA-Paar "
+                                f"(TP #{info.get('tp_order_id', 0)} / SL #{info.get('sl_order_id', 0)}) "
+                                f"| P&L: +${pnl_dollar:.0f}")
+                        else:
+                            log(f"  ⚠️  [{symbol}] Breakeven: neues OCA-Paar fehlgeschlagen — "
+                                f"Software-SL (monitor_exits) übernimmt @ ${be_close:.2f}")
 
                     _save_state()
 
@@ -3603,7 +3623,7 @@ async def _reconnect_ib(ib: 'IB', host: str, port: int,
         try:
             if ib.isConnected():
                 return True
-            client_id = random.randint(10, 999)
+            client_id = int(_cfg.get('ib_client_id', 7))   # feste ID — Modify-Rechte über Neustarts hinweg
             await asyncio.wait_for(ib.connectAsync(host, port, clientId=client_id), timeout=30)
             if ib.isConnected():
                 log(f"  ✅ IB-Reconnect erfolgreich (Versuch {attempt})")
@@ -3627,7 +3647,10 @@ async def run_bot(stop_event: threading.Event = None):
     log("  ✅ IBOrderQueue gestartet (alle Order-Mutations laufen durch serielle Pipeline)")
 
     try:
-        client_id = random.randint(10, 999)
+        # Feste clientId (config: ib_client_id): IB erlaubt Order-MODIFY nur aus derselben
+        # clientId-Session, die die Order platziert hat. Zufällige IDs machten nach jedem
+        # Neustart alle eigenen Alt-Orders unmodifizierbar (Error 103 'Duplicate order id').
+        client_id = int(_cfg.get('ib_client_id', 7))
         await ib.connectAsync(
             _cfg.get('ib_host', '127.0.0.1'),
             int(_cfg.get('ib_port', 7496)),

@@ -92,6 +92,10 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.6": [
+        "🐛  Feste clientId (ib_client_id) statt zufällig — Modify-Rechte für eigene Orders bleiben über Neustarts hinweg erhalten",
+        "🐛  Breakeven erkennt fremde clientId-Session (Error 103) und weicht auf Cancel+Neu-OCA aus statt zu scheitern",
+    ],
     "4.2.5": [
         "✨  TP/SL werden nach dem Entry-Fill auf den echten avgFillPrice nachgezogen",
         "🐛  Bracket zielte bei Abweichung vom Ziel-Limit auf falschen %-Wert (z.B. TP fix statt +50%)",
