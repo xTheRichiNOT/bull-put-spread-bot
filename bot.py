@@ -1129,6 +1129,51 @@ async def _place_paper_oca(ib, sym):
         log(f"  ❌ [{sym}] OCA-Fallback post-fill fehlgeschlagen: {_e}\n{_tb.format_exc()}")
 
 
+async def _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl):
+    """Zieht die Broker-seitigen TP/SL-Bracket-Kinder auf den ECHTEN avgFillPrice nach.
+
+    tp_close/sl_close wurden vor dem Fill aus dem Ziel-Limit berechnet. Füllt der
+    Entry abweichend davon (z.B. besserer Credit durch Quote-Drift zwischen Order-
+    Aufgabe und Fill), zielt der bereits platzierte Bracket sonst auf den falschen
+    %-Wert (TP fix bei z.B. $0.94 obwohl der reale Entry höher lag → real +62%
+    statt der beabsichtigten +50%). Modify statt Cancel/Replace — gleiche orderId,
+    kein Risiko einer Lücke ohne aktiven Schutz."""
+    info = _bot_trades.get(sym)
+    if not info:
+        return
+    tp_oid = info.get('tp_order_id', 0)
+    sl_oid = info.get('sl_order_id', 0)
+    if not (tp_oid and sl_oid):
+        return
+    try:
+        await ib.reqAllOpenOrdersAsync()
+        await asyncio.sleep(0.5)
+        _tp_done = _sl_done = False
+        for t in ib.openTrades():
+            if t.order.orderId == tp_oid and (t.order.orderType or '').startswith('LMT'):
+                t.order.lmtPrice = new_tp
+                if _ibq is not None:
+                    asyncio.ensure_future(_ibq.place(ib, t.contract, t.order))
+                else:
+                    ib.placeOrder(t.contract, t.order)
+                _tp_done = True
+            elif t.order.orderId == sl_oid and (t.order.orderType or '').startswith('STP'):
+                t.order.auxPrice = new_sl
+                if _ibq is not None:
+                    asyncio.ensure_future(_ibq.place(ib, t.contract, t.order))
+                else:
+                    ib.placeOrder(t.contract, t.order)
+                _sl_done = True
+        if _tp_done or _sl_done:
+            _save_state()
+            log(f"  🎯 [{sym}] TP/SL auf echten Fill nachgezogen: "
+                f"TP ${old_tp:.2f}→${new_tp:.2f}  SL ${old_sl:.2f}→${new_sl:.2f}"
+                f"{'' if _tp_done else '  (TP-Order nicht gefunden)'}"
+                f"{'' if _sl_done else '  (SL-Order nicht gefunden)'}")
+    except Exception as e:
+        log(f"  ⚠️  [{sym}] TP/SL-Nachziehen nach Fill fehlgeschlagen: {e}")
+
+
 def _on_order_status(trade):
     """IBKR Event-Handler: aktualisiert _bot_trades wenn Order gecancelt oder gefüllt wird."""
     sym = trade.contract.symbol
@@ -1248,8 +1293,23 @@ def _on_order_status(trade):
             _bot_trades[sym]['fill_confirmed'] = True   # Entry gefüllt — Fill-Timeout deaktiviert
             fill = trade.orderStatus.avgFillPrice
             if fill and fill > 0:
-                _bot_trades[sym]['entry_per_share'] = abs(fill)
-                log(f"  💰 [{sym}] TRADE AUSGEFÜHRT @ ${abs(fill):.2f}/Share — Viel Erfolg!")
+                _real_fill = abs(fill)
+                _bot_trades[sym]['entry_per_share'] = _real_fill
+                log(f"  💰 [{sym}] TRADE AUSGEFÜHRT @ ${_real_fill:.2f}/Share — Viel Erfolg!")
+                # TP/SL wurden vor dem Fill aus dem Ziel-Limit berechnet — bei Abweichung
+                # zum echten Fill (z.B. besserer Credit durch Quote-Drift) auf den realen
+                # Preis nachziehen, sonst zielt der Bracket auf den falschen %-Wert.
+                _old_tp = _bot_trades[sym].get('tp_price', 0) or 0
+                _old_sl = _bot_trades[sym].get('sl_price', 0) or 0
+                _new_tp = max(round(_real_fill * (1 - TAKE_PROFIT_PCT), 2), 0.01)
+                _new_sl = round(_real_fill * STOP_LOSS_MULT, 2)
+                _bot_trades[sym]['tp_price'] = _new_tp
+                _bot_trades[sym]['sl_price'] = _new_sl
+                if _ib_ref is not None and _bot_trades[sym].get('tp_order_id') \
+                        and _bot_trades[sym].get('sl_order_id') \
+                        and (abs(_new_tp - _old_tp) >= 0.01 or abs(_new_sl - _old_sl) >= 0.01):
+                    asyncio.ensure_future(_adjust_tp_sl_after_fill(
+                        _ib_ref, sym, _old_tp, _old_sl, _new_tp, _new_sl))
             else:
                 _saved_ep = _bot_trades[sym].get('entry_per_share', 0) or 0
                 log(f"  ✅ [{sym}] Entry bestätigt (avgFillPrice=0 — Limit ${_saved_ep:.2f}/Share als Entry-Credit)")

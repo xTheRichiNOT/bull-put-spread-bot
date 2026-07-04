@@ -92,6 +92,10 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.5": [
+        "✨  TP/SL werden nach dem Entry-Fill auf den echten avgFillPrice nachgezogen",
+        "🐛  Bracket zielte bei Abweichung vom Ziel-Limit auf falschen %-Wert (z.B. TP fix statt +50%)",
+    ],
     "4.2.4": [
         "🐛  Trades-Tab: Absturz bei Flex-Reconcile-Trades behoben (entry/exit_per_share war null)",
         "✅  Zeigt „–“ statt Crash wenn Einzelbein-Preise unbekannt sind (nur Netto-P&L von IB Flex)",
