@@ -2215,20 +2215,41 @@ async def build_bull_put_spread(symbol, preis, iv, ib=None, news_hit: bool = Fal
         valid_long  = [s for s in ib_strikes if s < short_strike]
         spread_max  = max(SPREAD_MIN, round(preis * SPREAD_MAX_PCT / 5) * 5)
         breite_ziel = max(SPREAD_MIN, min(math.ceil((praemie * 4) / 5) * 5, spread_max))
+        # Long-Strike wie beim Short IB-QUALIFIZIEREN (bis zu 4 Kandidaten):
+        # Die Strike-Map ist die Union über alle Expiries, und die Standard-Rundung
+        # kann vom Raster springen — ein nicht gelisteter Long-Strike lief bisher
+        # ungeprüft bis place_order und scheiterte erst dort an der Qualifizierung
+        # (z.B. "Long 200.0P @ Expiry nicht auflösbar"). Jetzt wird er hier geprüft
+        # und das Signal notfalls verworfen, bevor es als TRADE aufläuft.
+        long_strike = None
+        _l_con_net  = None
         if valid_long:
             long_target = short_strike - breite_ziel
-            snapped_l   = min(valid_long, key=lambda s: abs(s - long_target))
-            long_strike = _round_to_standard_strike(snapped_l, preis)
-        else:
-            long_strike = short_strike - SPREAD_MIN
+            for _try_long in sorted(valid_long, key=lambda s: abs(s - long_target))[:4]:
+                _cand_l = _round_to_standard_strike(_try_long, preis)
+                if _cand_l >= short_strike:
+                    _cand_l = _try_long   # Rundung übers Short gesprungen → rohen Map-Strike nehmen
+                try:
+                    _con_l = Option(symbol, expiry_ib_str, _cand_l, 'P', 'SMART')
+                    await ib.qualifyContractsAsync(_con_l)
+                    if _con_l.conId > 0:
+                        long_strike = _cand_l
+                        _l_con_net  = _con_l
+                        break
+                except Exception:
+                    continue
+        if long_strike is None:
+            log(f"   [{symbol}] ✗ Long-Put nicht qualifizierbar (kein gelisteter Strike nahe "
+                f"{short_strike - breite_ziel:g} @ {expiry_ib_str}) — überspringe")
+            _f('kein_long')
+            return None
         breite = short_strike - long_strike
 
         # ── Long-Put Ask holen → echter Netto-Credit (Short-Bid minus Long-Ask) ──
+        # Kontrakt wurde oben bereits qualifiziert (_l_con_net) — keine Doppel-Anfrage.
         _long_ask_net = 0.0
         try:
-            _l_con_net = Option(symbol, expiry_ib_str, long_strike, 'P', 'SMART')
-            await ib.qualifyContractsAsync(_l_con_net)
-            if _l_con_net.conId > 0:
+            if _l_con_net is not None and _l_con_net.conId > 0:
                 async with _sem_ib_mktdata:
                     _t_long = ib.reqMktData(_l_con_net, '', False, False)
                     await _wait_tickers([_t_long], timeout=5.0)
@@ -4203,6 +4224,7 @@ async def run_bot(stop_event: threading.Event = None):
                 ('kein_otm_strike','Kein OTM-Strike'),
                 ('nicht_verbunden','IB nicht verbunden'),
                 ('kein_short',     'Short-Put nicht qualifizierbar'),
+                ('kein_long',      'Long-Put nicht qualifizierbar'),
                 ('kein_bid_ask',   'Kein Bid/Ask von IB'),
                 ('liquidity',      'Bid/Ask-Spread zu weit'),
                 ('kein_live_bid',  'Kein Live-Bid'),
