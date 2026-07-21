@@ -1058,6 +1058,48 @@ def _save_state():
     except Exception:
         pass
 
+async def _cancel_stale_spread_orders(ib, symbol, info, keep_ids=()):
+    """Storniert ALLE offenen BAG/Combo-Orders eines Symbols für dieses Spread-Paar,
+    außer den in keep_ids genannten (frisch gesetzte Kinder). Anders als
+    _cancel_order_by_id arbeitet dies symbol-/strike-basiert statt per bekannter ID —
+    erwischt so auch Duplikate aus früheren clientId-Sessions (Ursache des FTNT-
+    Doppelbrackets: der Breakeven-Cancel+Neu ließ das Altpaar stehen, weil dessen IDs
+    nicht mehr im State standen)."""
+    keep = {int(k) for k in keep_ids if k}
+    _pair_conids = {int(info.get('short_conid', 0) or 0),
+                    int(info.get('long_conid', 0) or 0)} - {0}
+    cancelled = 0
+    try:
+        await ib.reqAllOpenOrdersAsync()
+        await asyncio.sleep(0.4)
+        for t in list(ib.openTrades()):
+            c = t.contract
+            if c.symbol != symbol or c.secType != 'BAG':
+                continue
+            oid = t.order.orderId
+            if oid in keep:
+                continue
+            # Leg-Match über die Contract-IDs des Paars (aus dem State): trifft nur
+            # DIESES Spread-Paar, nicht zufällig einen anderen offenen Spread desselben
+            # Symbols. Fehlen die Conids im State, wird auf Symbol-Ebene bereinigt.
+            legs = getattr(c, 'comboLegs', None) or []
+            leg_conids = {int(lg.conId) for lg in legs}
+            if _pair_conids and leg_conids and not (_pair_conids & leg_conids):
+                continue   # anderes Strike-Paar → nicht anfassen
+            _st = (t.orderStatus.status or '')
+            if _st in ('Cancelled', 'ApiCancelled', 'Filled', 'Inactive'):
+                continue
+            try:
+                _expected_cancels.add(oid)
+                ib.cancelOrder(t.order)
+                cancelled += 1
+                log(f"  🗑  [{symbol}] Alt-Order #{oid} ({_st}) storniert — Duplikat-Bereinigung")
+            except Exception:
+                pass
+    except Exception as e:
+        log(f"  ⚠️  [{symbol}] Duplikat-Bereinigung fehlgeschlagen: {e}")
+    return cancelled
+
 def _cancel_order_by_id(ib, order_id: int, symbol: str, label: str):
     """Storniert eine offene IBKR-Order anhand ihrer ID."""
     if not order_id:
@@ -2990,16 +3032,20 @@ async def monitor_exits(ib=None):
                                 break
 
                     if not sl_modified and ib is not None:
-                        # Cancel+Neu: altes TP/SL-Paar stornieren (funktioniert sessionübergreifend)
-                        # und frisches OCA-Paar in DIESER Session platzieren — TP unverändert,
-                        # SL auf Breakeven. _place_paper_oca liest tp_price/sl_price aus info.
-                        _cancel_order_by_id(ib, info.get('tp_order_id', 0), symbol, 'TP')
-                        _cancel_order_by_id(ib, info.get('sl_order_id', 0), symbol, 'SL')
+                        # Cancel+Neu: ALLE alten Combos dieses Paars stornieren (auch aus
+                        # früheren clientId-Sessions, symbol-/conid-basiert) und ein frisches
+                        # OCA-Paar in DIESER Session setzen. Verhindert Doppelbrackets wie den
+                        # FTNT-Stau (altes 25.6.-Paar blieb neben dem BE-Paar liegen).
+                        await _cancel_stale_spread_orders(ib, symbol, info)
                         info['tp_order_id'] = 0
                         info['sl_order_id'] = 0
                         await asyncio.sleep(1.0)   # IB Zeit geben, die Cancels zu verarbeiten
                         await _place_paper_oca(ib, symbol)
                         if info.get('sl_order_id', 0):
+                            # Sicherheitsnetz: erneut alles außer dem frisch gesetzten Paar räumen
+                            await _cancel_stale_spread_orders(
+                                ib, symbol, info,
+                                keep_ids=(info.get('tp_order_id', 0), info.get('sl_order_id', 0)))
                             log(f"  🔒 [{symbol}] Breakeven-SL @ ${be_close:.2f} als neues OCA-Paar "
                                 f"(TP #{info.get('tp_order_id', 0)} / SL #{info.get('sl_order_id', 0)}) "
                                 f"| P&L: +${pnl_dollar:.0f}")
