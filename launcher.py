@@ -501,6 +501,8 @@ DEFAULT_CONFIG = {
     "min_available_funds": 2000,
     "max_daily_loss":      500,
     "entry_threshold":     0.60,
+    "gateway_restart_time":       "11:45",
+    "gateway_restart_window_min": 5,
 }
 
 def load_config() -> dict:
@@ -2397,6 +2399,13 @@ class BotLauncher(ctk.CTk):
         field("Flex Query-ID", "flex_query_id", width=160,
               tip="Aus clientam.com — Query muss Trades (OPT, Puts) enthalten")
 
+        section("Verbindungs-Wächter & Gateway-Neustart")
+        field("Gateway Auto-Restart-Zeit", "gateway_restart_time", width=100,
+              tip="HH:MM, z.B. 11:45 — leer = aus. In diesem Fenster erwartet der Bot den "
+                  "täglichen Gateway-Neustart und loggt den kurzen Abriss nicht als Fehler.")
+        field("Restart-Kulanzfenster (Min)", "gateway_restart_window_min", width=80,
+              tip="Default 5 — wie lange ab der Restart-Zeit kein Fehler geloggt wird")
+
         # ── Buttons ───────────────────────────────────────────────────────────
         btn_row = ctk.CTkFrame(scroll, fg_color="transparent")
         btn_row.grid(row=self._row, column=0, columnspan=3,
@@ -2591,11 +2600,23 @@ class BotLauncher(ctk.CTk):
                     self.cfg[key] = int(widget.get().split()[0])
                 else:
                     raw = widget.get().strip()
-                    if key in ("ib_host", "ib_account", "flex_token", "flex_query_id"):
+                    if key == "gateway_restart_time":
+                        if raw:
+                            parts = raw.split(":")
+                            if len(parts) != 2 or not all(p.isdigit() for p in parts):
+                                raise ValueError("Gateway Auto-Restart-Zeit muss HH:MM sein (z.B. 11:45) oder leer")
+                            h, m = int(parts[0]), int(parts[1])
+                            if not (0 <= h <= 23 and 0 <= m <= 59):
+                                raise ValueError("Gateway Auto-Restart-Zeit muss zwischen 00:00 und 23:59 liegen")
+                            self.cfg[key] = f"{h:02d}:{m:02d}"
+                        else:
+                            self.cfg[key] = ""
+                    elif key in ("ib_host", "ib_account", "flex_token", "flex_query_id"):
                         self.cfg[key] = raw
                     elif key in ("max_positions", "max_per_sector",
                                  "min_available_funds", "scan_intervall",
-                                 "dte_exit", "min_credit", "max_daily_loss"):
+                                 "dte_exit", "min_credit", "max_daily_loss",
+                                 "gateway_restart_window_min"):
                         self.cfg[key] = int(raw) if raw else DEFAULT_CONFIG.get(key, 0)
                     else:
                         self.cfg[key] = float(raw) if raw else DEFAULT_CONFIG.get(key, 0.0)

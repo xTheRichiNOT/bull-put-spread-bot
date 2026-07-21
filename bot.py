@@ -87,6 +87,11 @@ _cfg_defaults = {
     "flex_token":       "",         # Flex Web Service Token (aus clientam.com)
     "flex_query_id":    "1546424",  # Flex Query ID
     "flex_refresh_sec": 600,        # Wie oft im Hauptloop nachfragen (Sekunden)
+    # ── Verbindungs-Wächter & täglicher Gateway-Restart ───────────────────────
+    "conn_watchdog_enabled": True,  # True = prüft rund um die Uhr alle 30s die IB-Verbindung
+    "conn_watchdog_interval": 30,   # Prüfintervall des Wächters (Sekunden)
+    "gateway_restart_time": "11:45",# Tägliche Auto-Restart-Zeit des IB Gateway (lokale Zeit, "HH:MM"); "" = aus
+    "gateway_restart_window_min": 5,# Kulanz-Fenster ab Restart-Zeit (Minuten): kein Fehler-Log, Reconnect erwartet
 }
 if os.path.exists(_cfg_path):
     try:
@@ -3607,6 +3612,71 @@ def _print_shadow_summary(days: int = 30) -> None:
         log(f"  ⚠️  Shadow-Analytics fehlgeschlagen: {e}")
 
 
+def _in_gateway_restart_window() -> bool:
+    """True, wenn wir im konfigurierten täglichen Gateway-Restart-Fenster liegen.
+    In diesem Fenster ist ein kurzer Verbindungsabriss erwartet (kein Fehler-Log)."""
+    _t = str(_cfg.get('gateway_restart_time', '') or '').strip()
+    if not _t:
+        return False
+    try:
+        _h, _m = (int(x) for x in _t.split(':'))
+        now = datetime.now()
+        start = now.replace(hour=_h, minute=_m, second=0, microsecond=0)
+        win   = max(1, int(_cfg.get('gateway_restart_window_min', 5)))
+        return start <= now <= (start + timedelta(minutes=win))
+    except Exception:
+        return False
+
+
+async def _connection_watchdog(ib, stop_event=None) -> None:
+    """Rund-um-die-Uhr-Wächter: prüft unabhängig vom Scan-Zyklus alle N Sekunden die
+    IB-Verbindung und stößt bei Abriss sofort den Reconnect an. Deckt damit den
+    täglichen Gateway-Restart (z.B. 11:45, außerhalb der Handelszeiten) ab, den der
+    zyklusgebundene Check sonst erst zum nächsten NYSE-Open bemerken würde — plus
+    jeden anderen Abriss (Netzwerk, IB-Wartung)."""
+    if not _cfg.get('conn_watchdog_enabled', True):
+        return
+    interval = max(10, int(_cfg.get('conn_watchdog_interval', 30)))
+    _host = _cfg.get('ib_host', '127.0.0.1')
+    _port = int(_cfg.get('ib_port', 7496))
+    await asyncio.sleep(60)  # Startup-Phase abwarten (Erst-Connect in run_bot)
+    _was_down = False
+    while not (stop_event and stop_event.is_set()):
+        try:
+            await asyncio.sleep(interval)
+            if ib is None or ib.isConnected():
+                if _was_down:
+                    _was_down = False   # Erholung wurde bereits vom Reconnect geloggt
+                continue
+            # Verbindung ist weg
+            _restart_win = _in_gateway_restart_window()
+            if not _was_down:
+                if _restart_win:
+                    log(f"  🌙 [Wächter] IB getrennt im Gateway-Restart-Fenster "
+                        f"({_cfg.get('gateway_restart_time')}) — erwartet, reconnecte ...")
+                else:
+                    log("  🛰️  [Wächter] IB-Verbindung weg (außerhalb Handelszeiten?) — reconnecte ...")
+                _was_down = True
+            # Im Restart-Fenster dem Gateway kurz Zeit geben, selbst hochzukommen
+            if _restart_win:
+                await asyncio.sleep(min(90, interval * 3))
+            ok = await _reconnect_ib(ib, _host, _port, stop_event)
+            if ok:
+                try:
+                    ib.orderStatusEvent += _on_order_status
+                    await ib.reqAllOpenOrdersAsync()
+                    await asyncio.sleep(1.0)
+                    log("  ✅ [Wächter] Verbindung wiederhergestellt & State synchronisiert")
+                except Exception:
+                    pass
+                _was_down = False
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            # Wächter darf nie sterben
+            await asyncio.sleep(interval)
+
+
 async def _reconciliation_loop(ib, stop_event=None) -> None:
     """Background-Reconciliation: prüft alle 60s auf Orphan-BAG-Orders und Ghost-Positionen.
 
@@ -4020,6 +4090,11 @@ async def run_bot(stop_event: threading.Event = None):
         # Background-Reconciliation starten
         asyncio.ensure_future(_reconciliation_loop(ib, stop_event))
         log("  ✅ Reconciliation-Loop gestartet (alle 60s: Orphan-BAGs + Ghost-Positionen)")
+        if _cfg.get('conn_watchdog_enabled', True):
+            asyncio.ensure_future(_connection_watchdog(ib, stop_event))
+            _grt = _cfg.get('gateway_restart_time', '') or '—'
+            log(f"  ✅ Verbindungs-Wächter gestartet (24/7, alle "
+                f"{int(_cfg.get('conn_watchdog_interval', 30))}s | Gateway-Restart-Fenster: {_grt})")
         log("")
     except TimeoutError:
         port = _cfg.get('ib_port', 7496)
@@ -4062,7 +4137,11 @@ async def run_bot(stop_event: threading.Event = None):
 
             # ── Verbindungscheck / Auto-Reconnect ────────────────────────────
             if ib and not ib.isConnected():
-                log("  ⚠️  IB nicht verbunden — Auto-Reconnect ...")
+                if _in_gateway_restart_window():
+                    log(f"  🌙 IB getrennt im Gateway-Restart-Fenster "
+                        f"({_cfg.get('gateway_restart_time')}) — erwartet, reconnecte ...")
+                else:
+                    log("  ⚠️  IB nicht verbunden — Auto-Reconnect ...")
                 _host = _cfg.get('ib_host', '127.0.0.1')
                 _port = int(_cfg.get('ib_port', 7496))
                 reconnected = await _reconnect_ib(ib, _host, _port, stop_event)
