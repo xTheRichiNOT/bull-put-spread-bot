@@ -92,6 +92,12 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.8": [
+        "🐛  Breakeven-Cancel+Neu räumt jetzt ALLE alten Combo-Orders eines Spread-Paars symbol-/conid-basiert weg — auch Duplikate aus früheren clientId-Sessions (Ursache des FTNT-Doppelbrackets)",
+        "✨  Neuer 24/7 Verbindungs-Wächter prüft alle 30s die IB-Verbindung, unabhängig vom Scan-Zyklus",
+        "✨  Täglicher Gateway-Auto-Restart wird an einer konfigurierbaren Uhrzeit erkannt und ruhig behandelt (kein Fehler-Log, automatischer Reconnect + State-Resync)",
+        "⚙️  Gateway Auto-Restart-Zeit + Kulanzfenster jetzt in den Einstellungen editierbar",
+    ],
     "4.2.7": [
         "🐛  Long-Strike wird jetzt wie der Short mit bis zu 4 Kandidaten gegen IB qualifiziert — nicht gelistete Strikes scheitern nicht mehr erst in place_order (z.B. AMZN 200P)",
         "✅  Nicht qualifizierbare Long-Strikes verwerfen das Signal sauber im Funnel statt als roter Abbruch",
