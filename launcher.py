@@ -92,6 +92,11 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.10": [
+        "🐛  Broker-Reconcile führt den Kontraktsaldo jetzt PRO STRIKE statt über beide Legs summiert — eine frische Eröffnung (Short+Long) wurde sonst fälschlich als 'flat' erkannt und mit dem Eröffnungs-Credit als Phantom-Trade verbucht (z.B. PYPL +76 bei offener Position)",
+        "🛡️  Schützt zusätzlich vor halben Roundtrips: liegt nur eine Seite im 7-Tage-Lookback (Entry älter), gilt der Strike als einseitig und wird übersprungen",
+        "🛡️  trade_history.json wird bei einem Lesefehler (z.B. nach Hand-Edit) nie mehr überschrieben — Reconcile bricht sauber ab und meldet sich im Log statt die Datei leer neu zu schreiben",
+    ],
     "4.2.9": [
         "🐛  Orphan-BAG-Storno gibt nach 3 erfolglosen Versuchen auf statt endlos im Minutentakt zu retryen (fremde clientId-Session lässt IB cancelOrder stillschweigend ins Leere laufen) — meldet sich einmal klar und schweigt danach",
     ],
