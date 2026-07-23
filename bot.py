@@ -815,10 +815,15 @@ async def reconcile_with_broker(ib, lookback_days: int = 7):
                 continue
             exp = (c.lastTradeDateOrContractMonth or '')[:8]
             key = (c.symbol, exp)
-            g = groups.setdefault(key, {'cash': 0.0, 'qty': 0, 'strikes': set(), 'last': ''})
+            g = groups.setdefault(key, {'cash': 0.0, 'qty_by_strike': {}, 'strikes': set(), 'last': ''})
             # SLD = verkauft → Geld rein (+), Kontraktsaldo runter (-)
             g['cash'] += (price * shares * 100) * (1 if ex.side == 'SLD' else -1)
-            g['qty']  += shares * (-1 if ex.side == 'SLD' else 1)
+            # Saldo PRO STRIKE führen: über beide Legs summiert wäre eine frische
+            # ERÖFFNUNG (1 verkauft + 1 gekauft) fälschlich "flat" und würde als
+            # abgeschlossener Trade mit dem Eröffnungs-Credit als P&L verbucht
+            # (Ursache der Phantom-Einträge wie PYPL +76 bei offener Position).
+            _q = g['qty_by_strike'].get(c.strike, 0)
+            g['qty_by_strike'][c.strike] = _q + shares * (-1 if ex.side == 'SLD' else 1)
             g['strikes'].add(c.strike)
             _t = str(ex.time or '')
             if _t > g['last']:
@@ -829,8 +834,13 @@ async def reconcile_with_broker(ib, lookback_days: int = 7):
             try:
                 with open(_HISTORY_FILE) as _hf:
                     history = json.load(_hf)
-            except Exception:
-                history = []
+            except Exception as _je:
+                # NIEMALS eine unlesbare History überschreiben: ein Syntaxfehler (z.B.
+                # nach Hand-Edit) würde sonst als "leer" gelesen und die Datei am Ende
+                # nur mit den Reconcile-Funden neu geschrieben — alle Einträge weg.
+                log(f"  ⚠️  Broker-Reconcile übersprungen: trade_history.json nicht lesbar "
+                    f"({_je}) — Datei bleibt unangetastet, bitte JSON-Syntax prüfen")
+                return
 
         def _norm_exp(v):
             return str(v or '').replace('-', '')[:8]
@@ -839,8 +849,11 @@ async def reconcile_with_broker(ib, lookback_days: int = 7):
         added = 0
         corrected = 0
         for (sym, exp), g in groups.items():
-            if abs(g['qty']) > 0:
-                continue   # noch offen → nicht abgleichen
+            # Geschlossen = JEDER Strike einzeln glatt (Kauf- und Verkaufsmenge gleich).
+            # Zusätzlich halbe Roundtrips schützen: liegt nur eine Seite im Lookback-
+            # Fenster (Entry älter als 7 Tage), ist der Strike nicht glatt → skip.
+            if any(abs(q) > 0 for q in g['qty_by_strike'].values()):
+                continue   # mindestens ein Leg offen/einseitig → nicht abgleichen
             net_pnl = round(g['cash'], 2)
             exp_fmt = f"{exp[:4]}-{exp[4:6]}-{exp[6:8]}" if len(exp) == 8 else exp
             strikes = sorted(g['strikes'])
