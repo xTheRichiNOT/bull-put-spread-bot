@@ -507,6 +507,8 @@ _iv_memory: dict = {}
 # 461/463=ungültige Order-Attribute, 478=Combo-Leg-Fehler
 _order_error_codes: dict = {}
 _ghost_strikes:     dict = {}   # Symbol → aufeinanderfolgende Leer-Treffer im Ghost-Check
+_orphan_cancel_try: dict = {}   # OrderId → Anzahl erfolgloser Storno-Versuche
+_uncancellable:     set  = set()  # OrderIds, die IB nicht storniert (fremde clientId-Session)
 _FATAL_ORDER_ERRORS = {201, 110, 203, 461, 463, 478}
 
 def _fatal_err_of(trade, order_id):
@@ -3704,16 +3706,30 @@ async def _reconciliation_loop(ib, stop_event=None) -> None:
                 if t.contract.secType == 'BAG'
                 and t.contract.symbol not in _recon_protected_syms
                 and (t.order.orderId or 0) not in _recon_protected_oids
+                and (t.order.orderId or 0) not in _uncancellable
             ]
             if orphan_bags:
                 log(f"  🔄 [RECON] {len(orphan_bags)} Orphan-BAG(s) entdeckt — stornieren ...")
                 for _ot in orphan_bags:
                     _oid = _ot.order.orderId or 0
                     if _oid > 0:
+                        # Storno-Versuche zählen: IB ignoriert cancelOrder für Orders aus
+                        # FREMDER clientId-Session stillschweigend — ohne Zähler versucht der
+                        # Loop das im Minutentakt endlos und flutet das Log.
+                        _tries = _orphan_cancel_try.get(_oid, 0) + 1
+                        _orphan_cancel_try[_oid] = _tries
+                        if _tries > 3:
+                            _uncancellable.add(_oid)
+                            _orphan_cancel_try.pop(_oid, None)
+                            log(f"     ⛔ #{_oid} ({_ot.contract.symbol}) lässt sich nicht stornieren "
+                                f"(vermutlich fremde clientId-Session) — bitte EINMAL manuell im "
+                                f"IB-Portal stornieren. Wird nicht erneut versucht.")
+                            continue
                         _expected_cancels.add(_oid)
                         try:
                             await _ib_cancel_paced(ib, _oid)
-                            log(f"     → #{_oid} ({_ot.contract.symbol} {_ot.orderStatus.status}) storniert")
+                            log(f"     → #{_oid} ({_ot.contract.symbol} {_ot.orderStatus.status}) "
+                                f"Storno gesendet (Versuch {_tries}/3)")
                         except Exception as _ce:
                             log(f"     ⚠️  #{_oid}: {_ce}")
 
