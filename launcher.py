@@ -92,6 +92,9 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.9": [
+        "🐛  Orphan-BAG-Storno gibt nach 3 erfolglosen Versuchen auf statt endlos im Minutentakt zu retryen (fremde clientId-Session lässt IB cancelOrder stillschweigend ins Leere laufen) — meldet sich einmal klar und schweigt danach",
+    ],
     "4.2.8": [
         "🐛  Breakeven-Cancel+Neu räumt jetzt ALLE alten Combo-Orders eines Spread-Paars symbol-/conid-basiert weg — auch Duplikate aus früheren clientId-Sessions (Ursache des FTNT-Doppelbrackets)",
         "✨  Neuer 24/7 Verbindungs-Wächter prüft alle 30s die IB-Verbindung, unabhängig vom Scan-Zyklus",
