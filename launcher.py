@@ -92,6 +92,10 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.11": [
+        "🐛  Exit-Fill wird jetzt strukturell erkannt (BUY auf der BAG-Combo) statt nur über gespeicherte TP/SL-Order-IDs — ein Exit mit veralteten IDs (nach Neustart, Breakeven-Cancel+Neu) fiel sonst in den Entry-Zweig, überschrieb entry_per_share mit dem Exit-Preis und tauchte nicht in der Trade-Historie auf",
+        "🐛  TP/SL-Nachziehen auf den echten Fill-Preis wird jetzt bis zu 3× im 20s-Abstand wiederholt, wenn die Bracket-Kinder kurz nach der Platzierung noch nicht sichtbar sind — bleibt es erfolglos, meldet sich der Bot jetzt LAUT statt stillschweigend nichts zu tun",
+    ],
     "4.2.10": [
         "🐛  Broker-Reconcile führt den Kontraktsaldo jetzt PRO STRIKE statt über beide Legs summiert — eine frische Eröffnung (Short+Long) wurde sonst fälschlich als 'flat' erkannt und mit dem Eröffnungs-Credit als Phantom-Trade verbucht (z.B. PYPL +76 bei offener Position)",
         "🛡️  Schützt zusätzlich vor halben Roundtrips: liegt nur eine Seite im 7-Tage-Lookback (Entry älter), gilt der Strike als einseitig und wird übersprungen",
