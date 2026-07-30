@@ -3696,10 +3696,19 @@ async def _connection_watchdog(ib, stop_event=None) -> None:
     while not (stop_event and stop_event.is_set()):
         try:
             await asyncio.sleep(interval)
-            if ib is None or ib.isConnected():
+            if ib is None:
+                continue
+            if await _ib_alive(ib):
                 if _was_down:
                     _was_down = False   # Erholung wurde bereits vom Reconnect geloggt
                 continue
+            # Ab hier: IB antwortet nicht. Sieht der Socket trotzdem "verbunden" aus,
+            # ist es eine Zombie-Verbindung → hart trennen, sonst greift kein Reconnect.
+            if ib.isConnected():
+                log("  🔌 [Wächter] Socket offen, aber IB antwortet nicht "
+                    "(Zombie-Verbindung) — trenne hart und baue neu auf")
+                _force_disconnect(ib)
+                await asyncio.sleep(1.0)
             # Verbindung ist weg
             _restart_win = _in_gateway_restart_window()
             if not _was_down:
@@ -3814,6 +3823,31 @@ async def _reconciliation_loop(ib, stop_event=None) -> None:
             log(f"  ⚠️  [RECON] Fehler: {_re}")
 
 
+async def _ib_alive(ib, timeout: float = 8.0) -> bool:
+    """Aktive Lebendprüfung der IB-Verbindung.
+
+    ib.isConnected() meldet NUR den lokalen Socket-Zustand. Nach einem Gateway-
+    Restart (oder Netzwerk-Abriss ohne sauberes FIN) bleibt der Socket halboffen und
+    liefert weiterhin True, während in Wahrheit keine einzige Anfrage mehr beantwortet
+    wird — eine 'Zombie-Verbindung'. Nur ein echter Request mit Timeout deckt das auf."""
+    if ib is None or not ib.isConnected():
+        return False
+    try:
+        await asyncio.wait_for(ib.reqCurrentTimeAsync(), timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _force_disconnect(ib) -> None:
+    """Räumt einen toten/halboffenen Socket hart weg, damit connectAsync wirklich neu
+    aufbauen kann. Ohne das bleibt isConnected() True und jeder Reconnect ist ein No-Op."""
+    try:
+        ib.disconnect()
+    except Exception:
+        pass
+
+
 async def _reconnect_ib(ib: 'IB', host: str, port: int,
                          stop_event: 'threading.Event | None' = None) -> bool:
     """Versucht die IB-Verbindung nach Trennung wiederherzustellen (exp. Backoff)."""
@@ -3825,7 +3859,14 @@ async def _reconnect_ib(ib: 'IB', host: str, port: int,
         await asyncio.sleep(wait_sec)
         try:
             if ib.isConnected():
-                return True
+                if await _ib_alive(ib):
+                    return True
+                # Zombie: Socket sieht offen aus, IB antwortet aber nicht. Ohne hartes
+                # Trennen würde die Zeile darüber sofort True liefern und der Reconnect
+                # wäre wirkungslos — genau deshalb half bisher nur ein Bot-Neustart.
+                log("  🔌 Verbindung wirkt offen, antwortet aber nicht — trenne Socket hart")
+                _force_disconnect(ib)
+                await asyncio.sleep(1.0)
             client_id = int(_cfg.get('ib_client_id', 7))   # feste ID — Modify-Rechte über Neustarts hinweg
             await asyncio.wait_for(ib.connectAsync(host, port, clientId=client_id), timeout=30)
             if ib.isConnected():
