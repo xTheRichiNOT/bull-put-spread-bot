@@ -92,6 +92,10 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.12": [
+        "🐛  Zombie-Verbindung behoben: ib.isConnected() meldet nach einem Gateway-Restart oder Netzwerk-Abriss ohne sauberes FIN weiterhin True, obwohl IB keine Anfrage mehr beantwortet — Reconnect und Wächter prüften bisher nur dieses lokale Flag und taten nichts. Nur ein Bot-Neustart half.",
+        "✨  Neue aktive Lebendprüfung (_ib_alive): fragt bei jedem Reconnect-Versuch und alle 30s im Wächter per reqCurrentTimeAsync (8s Timeout) wirklich bei IB nach. Bleibt die Antwort aus, wird der Socket hart getrennt (_force_disconnect) und sauber neu aufgebaut.",
+    ],
     "4.2.11": [
         "🐛  Exit-Fill wird jetzt strukturell erkannt (BUY auf der BAG-Combo) statt nur über gespeicherte TP/SL-Order-IDs — ein Exit mit veralteten IDs (nach Neustart, Breakeven-Cancel+Neu) fiel sonst in den Entry-Zweig, überschrieb entry_per_share mit dem Exit-Preis und tauchte nicht in der Trade-Historie auf",
         "🐛  TP/SL-Nachziehen auf den echten Fill-Preis wird jetzt bis zu 3× im 20s-Abstand wiederholt, wenn die Bracket-Kinder kurz nach der Platzierung noch nicht sichtbar sind — bleibt es erfolglos, meldet sich der Bot jetzt LAUT statt stillschweigend nichts zu tun",
