@@ -1191,7 +1191,7 @@ async def _place_paper_oca(ib, sym):
         log(f"  ❌ [{sym}] OCA-Fallback post-fill fehlgeschlagen: {_e}\n{_tb.format_exc()}")
 
 
-async def _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl):
+async def _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl, attempt: int = 1):
     """Zieht die Broker-seitigen TP/SL-Bracket-Kinder auf den ECHTEN avgFillPrice nach.
 
     tp_close/sl_close wurden vor dem Fill aus dem Ziel-Limit berechnet. Füllt der
@@ -1199,9 +1199,15 @@ async def _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl):
     Aufgabe und Fill), zielt der bereits platzierte Bracket sonst auf den falschen
     %-Wert (TP fix bei z.B. $0.94 obwohl der reale Entry höher lag → real +62%
     statt der beabsichtigten +50%). Modify statt Cancel/Replace — gleiche orderId,
-    kein Risiko einer Lücke ohne aktiven Schutz."""
+    kein Risiko einer Lücke ohne aktiven Schutz.
+
+    Sind die Bracket-Kinder noch nicht in ib.openTrades() sichtbar (z.B. serverseitig
+    noch PreSubmitted, kurz nach Platzierung), wird bis zu 3× im 20s-Abstand nachgefasst.
+    Bleibt es erfolglos, wird das LAUT gemeldet — sonst driften State-Ziele (tp_price/
+    sl_price) und die echten IB-Orders auseinander, der Software-Monitor (monitor_exits)
+    feuert dann zuerst und schließt teurer über den Markt statt zum Limit."""
     info = _bot_trades.get(sym)
-    if not info:
+    if not info or info.get('status') != 'open':
         return
     tp_oid = info.get('tp_order_id', 0)
     sl_oid = info.get('sl_order_id', 0)
@@ -1232,6 +1238,19 @@ async def _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl):
                 f"TP ${old_tp:.2f}→${new_tp:.2f}  SL ${old_sl:.2f}→${new_sl:.2f}"
                 f"{'' if _tp_done else '  (TP-Order nicht gefunden)'}"
                 f"{'' if _sl_done else '  (SL-Order nicht gefunden)'}")
+        else:
+            _MAX_TRY = 3
+            if attempt < _MAX_TRY:
+                log(f"  ⏳ [{sym}] TP/SL-Nachziehen: Bracket-Kinder noch nicht erreichbar "
+                    f"(Versuch {attempt}/{_MAX_TRY}) — neuer Versuch in 20s")
+                await asyncio.sleep(20)
+                await _adjust_tp_sl_after_fill(ib, sym, old_tp, old_sl, new_tp, new_sl, attempt + 1)
+            else:
+                log(f"  ⚠️  [{sym}] TP/SL konnten NICHT auf Fill nachgezogen werden "
+                    f"(TP ${old_tp:.2f}→${new_tp:.2f} / SL ${old_sl:.2f}→${new_sl:.2f}) — "
+                    f"State-Ziele sind aktualisiert, IB-Orders bleiben auf altem Limit-Preis. "
+                    f"Software-Monitor greift dann zuerst (Markt-Exit statt Limit-Fill = mehr "
+                    f"Slippage). IB-Orders ggf. manuell im Portal anpassen.")
     except Exception as e:
         log(f"  ⚠️  [{sym}] TP/SL-Nachziehen nach Fill fehlgeschlagen: {e}")
 
@@ -1350,6 +1369,24 @@ def _on_order_status(trade):
             _bot_trades[sym]['status'] = 'done'
             _append_history(sym, _bot_trades[sym], exit_per_share=exit_fill)
             log(f"  🛑 [{sym}] SL AUSGEFÜHRT (IB-Bracket) @ ${exit_fill:.2f}/Share — Position geschlossen!")
+        elif getattr(trade.order, 'action', '') == 'BUY' and trade.contract.secType == 'BAG':
+            # Struktureller Exit-Erkenner (ID-unabhängig): Der Entry ist IMMER ein SELL
+            # auf der Combo, jeder Close ein BUY. Damit wird ein Exit auch erkannt, wenn
+            # die gespeicherten TP/SL-Order-IDs veraltet sind (Neustart, Breakeven-
+            # Cancel+Neu, Reanchor). Ohne diesen Zweig fiel so ein Fill in den else-Block
+            # und wurde als ENTRY verbucht: Status zurück auf 'open', entry_per_share mit
+            # dem EXIT-Preis überschrieben — und kein History-Eintrag.
+            exit_fill = abs(trade.orderStatus.avgFillPrice or 0)
+            _otype    = (trade.order.orderType or '').upper()
+            _lbl      = 'SL' if _otype.startswith('STP') else 'TP/EXIT'
+            for _sib in (_tp_oid, _sl_oid):
+                if _sib and _sib != order_id:
+                    _expected_cancels.add(_sib)   # OCA-Geschwister → kein Retry auslösen
+            _bot_trades[sym]['status'] = 'done'
+            _bot_trades[sym].setdefault('close_reason', 'sl' if _otype.startswith('STP') else 'tp')
+            _append_history(sym, _bot_trades[sym], exit_per_share=exit_fill)
+            log(f"  💰 [{sym}] {_lbl} AUSGEFÜHRT (Order #{order_id}) @ ${exit_fill:.2f}/Share — "
+                f"Position geschlossen, in History verbucht")
         else:
             _bot_trades[sym]['status']        = 'open'
             _bot_trades[sym]['fill_confirmed'] = True   # Entry gefüllt — Fill-Timeout deaktiviert
