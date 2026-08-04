@@ -92,6 +92,9 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.13": [
+        "🐛  Doppelter History-Eintrag bei Mehrfach-Fill-Events behoben: IBKR feuert orderStatusEvent teils mehrfach für denselben Fill — ein bereits als 'done' markierter Trade durchlief dadurch erneut die Exit-Zweige und wurde ein zweites Mal in die Trade-Historie geschrieben (Ursache des CMG-Duplikats vom 30.07., P&L doppelt gezählt)",
+    ],
     "4.2.12": [
         "🐛  Zombie-Verbindung behoben: ib.isConnected() meldet nach einem Gateway-Restart oder Netzwerk-Abriss ohne sauberes FIN weiterhin True, obwohl IB keine Anfrage mehr beantwortet — Reconnect und Wächter prüften bisher nur dieses lokale Flag und taten nichts. Nur ein Bot-Neustart half.",
         "✨  Neue aktive Lebendprüfung (_ib_alive): fragt bei jedem Reconnect-Versuch und alle 30s im Wächter per reqCurrentTimeAsync (8s Timeout) wirklich bei IB nach. Bleibt die Antwort aus, wird der Socket hart getrennt (_force_disconnect) und sauber neu aufgebaut.",
