@@ -1341,6 +1341,11 @@ def _on_order_status(trade):
                 log(f"  🚫 [{sym}] Order #{order_id} abgelehnt — {_MAX_ENTRY_RETRIES} Versuche erschöpft, gecancelt")
         _save_state()
     elif status == 'Filled':
+        # IBKR feuert orderStatusEvent MEHRFACH für denselben Fill. Ohne diesen Schutz
+        # durchläuft der zweite Event erneut die Exit-Zweige und schreibt einen zweiten
+        # History-Eintrag (Ursache des CMG-Duplikats vom 30.07.: +$60 doppelt gezählt).
+        if _bot_trades[sym].get('status') == 'done':
+            return
         filled_qty = trade.orderStatus.filled or 0
         total_qty  = trade.order.totalQuantity or 1
         if 0 < filled_qty < total_qty:
