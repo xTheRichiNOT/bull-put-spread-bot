@@ -92,6 +92,10 @@ UPDATE_FILES = ["bot.py", "launcher.py", "backtest.py", "shadow_analyze.py",
 
 # Changelog — pro Version eine Liste mit Änderungen (wird im Update-Dialog angezeigt)
 CHANGELOG: dict[str, list[str]] = {
+    "4.2.14": [
+        "🐛  IB-Event-Handler (orderStatusEvent) wurde bei jedem Reconnect erneut per '+=' registriert statt ersetzt — nach N Reconnects feuerte der Fill-Handler N+1 mal, eine Wurzel doppelter History-Einträge. Neue zentrale _bind_ib_handlers() entfernt vor dem Binden erst alle alten Registrierungen.",
+        "🐛  Der 24/7-Verbindungswächter synchronisierte nach einem Reconnect nur offene Orders, startete aber die Kurs-Streams (reqMktData) nicht neu — der Bot lief zwar wieder verbunden, bekam aber keine Kurse mehr und fror bis zum nächsten manuellen Neustart ein. Wächter ruft jetzt nach erfolgreichem Reconnect start_background_streaming() auf, wie es der Hauptzyklus bereits tat.",
+    ],
     "4.2.13": [
         "🐛  Doppelter History-Eintrag bei Mehrfach-Fill-Events behoben: IBKR feuert orderStatusEvent teils mehrfach für denselben Fill — ein bereits als 'done' markierter Trade durchlief dadurch erneut die Exit-Zweige und wurde ein zweites Mal in die Trade-Historie geschrieben (Ursache des CMG-Duplikats vom 30.07., P&L doppelt gezählt)",
     ],
