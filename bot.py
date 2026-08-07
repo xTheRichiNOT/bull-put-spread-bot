@@ -3729,10 +3729,19 @@ async def _connection_watchdog(ib, stop_event=None) -> None:
             ok = await _reconnect_ib(ib, _host, _port, stop_event)
             if ok:
                 try:
-                    ib.orderStatusEvent += _on_order_status
+                    _bind_ib_handlers(ib)
                     await ib.reqAllOpenOrdersAsync()
                     await asyncio.sleep(1.0)
-                    log("  ✅ [Wächter] Verbindung wiederhergestellt & State synchronisiert")
+                    # Marktdaten-Streams sterben mit der Verbindung. Ohne Neustart läuft
+                    # der Bot zwar wieder verbunden weiter, bekommt aber KEINE Kurse mehr
+                    # → Positionen/Zahlen bleiben eingefroren und nur ein Bot-Neustart half.
+                    try:
+                        await start_background_streaming(WATCHLIST, ib)
+                        log("  ✅ [Wächter] Verbindung wiederhergestellt, State synchronisiert "
+                            "& Kurs-Streams neu gestartet")
+                    except Exception as _se:
+                        log(f"  ⚠️  [Wächter] Verbindung zurück, aber Streams-Neustart "
+                            f"fehlgeschlagen: {_se}")
                 except Exception:
                     pass
                 _was_down = False
@@ -3853,6 +3862,21 @@ def _force_disconnect(ib) -> None:
         pass
 
 
+def _bind_ib_handlers(ib) -> None:
+    """Registriert die IB-Event-Handler EINMALIG.
+
+    ib_insync-Events sind Listen: jedes '+=' hängt eine WEITERE Kopie an. Da bei jedem
+    Reconnect neu registriert wurde, feuerte der Fill-Handler nach N Reconnects N+1 mal
+    — eine Wurzel doppelter History-Einträge. Erst '-=' entfernen, dann einmal binden."""
+    for _ev, _fn in ((ib.orderStatusEvent, _on_order_status),):
+        try:
+            while _fn in _ev:
+                _ev -= _fn
+        except Exception:
+            pass
+        _ev += _fn
+
+
 async def _reconnect_ib(ib: 'IB', host: str, port: int,
                          stop_event: 'threading.Event | None' = None) -> bool:
     """Versucht die IB-Verbindung nach Trennung wiederherzustellen (exp. Backoff)."""
@@ -3952,7 +3976,7 @@ async def run_bot(stop_event: threading.Event = None):
             _h.addFilter(_ib_filter)
 
         # Event-Handler: gecancelte Orders in Echtzeit tracken
-        ib.orderStatusEvent += _on_order_status
+        _bind_ib_handlers(ib)
 
         # Event-Handler: Disconnect protokollieren
         def _on_ib_disconnected():
@@ -4258,7 +4282,7 @@ async def run_bot(stop_event: threading.Event = None):
                 _port = int(_cfg.get('ib_port', 7496))
                 reconnected = await _reconnect_ib(ib, _host, _port, stop_event)
                 if reconnected:
-                    ib.orderStatusEvent += _on_order_status
+                    _bind_ib_handlers(ib)
                     await ib.reqAllOpenOrdersAsync()
                     await asyncio.sleep(1.0)
                     log("  ✅ IB-State nach Reconnect synchronisiert")
